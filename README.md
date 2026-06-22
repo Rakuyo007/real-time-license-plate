@@ -13,7 +13,8 @@ Reads blue / green (new-energy) / yellow plates from a video stream over WebSock
    (largest first)** via `loguru`.
 3. Only the **largest-area plate** of each frame is used for the decision.
 4. The server tracks a streak of consecutive frames whose top plate number is
-   identical. A frame with no plate is **ignored** (it neither advances nor
+   identical. A frame with no plate — or whose top plate confidence is not above
+   `MIN_CONFIDENCE` (default 0.9) — is **ignored** (it neither advances nor
    resets the streak). A frame whose top plate differs **restarts** the streak
    from that frame.
 5. Once `MATCH_FRAMES` (default 3) consecutive frames agree, the server sends
@@ -42,6 +43,7 @@ Configuration is via environment variables / `.env` (see `.env.example`):
 |---|---|---|
 | `LPR_SERVICE_DETECT_LEVEL` | `low` | HyperLPR3 detect level (`low`/`high`) |
 | `LPR_SERVICE_MATCH_FRAMES` | `3` | Consecutive matching frames to confirm |
+| `LPR_SERVICE_MIN_CONFIDENCE` | `0.9` | Min confidence (exclusive) for a frame to enter the streak |
 | `LPR_SERVICE_REALTIME_WORKERS` | `1` | Recognition worker threads |
 
 - WebSocket endpoint: `ws://<host>:9997/ws/plate`

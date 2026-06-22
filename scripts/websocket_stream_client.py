@@ -187,3 +187,4 @@ if __name__ == "__main__":
 
 # python scripts/websocket_stream_client.py --camera 0 --fps 12 --show
 # python scripts/websocket_stream_client.py --video asserts/plate.mp4 --host 118.196.126.166
+# python scripts/websocket_stream_client.py --camera 0 --fps 15 --show --host 118.196.126.166

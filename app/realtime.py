@@ -147,6 +147,19 @@ class RealtimePlateService:
                 continue
 
             top = plates[0]  # requirement 4: only the largest-area plate matters.
+
+            # Only confident results enter the streak; an unreliable (low conf)
+            # frame is ignored, like an empty frame.
+            if top.confidence <= self.settings.min_confidence:
+                logger.info(
+                    "Realtime frame ignored (low confidence) | frame_id={} code={} conf={:.3f} threshold={}",
+                    frame_id,
+                    top.code,
+                    top.confidence,
+                    self.settings.min_confidence,
+                )
+                continue
+
             if streak_code == top.code:
                 streak_count += 1
             else:
