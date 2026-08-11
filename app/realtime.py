@@ -45,40 +45,56 @@ class RealtimePlateService:
         frame_state: dict[str, Any] = {"frame": None, "frame_id": None}
         frame_lock = asyncio.Lock()
         send_lock = asyncio.Lock()
-        done_event = asyncio.Event()
+
+        # Greet the client so it can confirm the session is ready.
+        await self._send_json(
+            websocket,
+            send_lock,
+            {
+                "type": "connected",
+                "match_frames": self.settings.match_frames,
+                "min_confidence": self.settings.min_confidence,
+            },
+        )
+
         processor_task = asyncio.create_task(
             self._process_frames(
                 websocket=websocket,
                 frame_state=frame_state,
                 frame_lock=frame_lock,
                 send_lock=send_lock,
-                done_event=done_event,
                 client_label=client_label,
             )
         )
 
         try:
-            while not done_event.is_set():
-                receive_task = asyncio.create_task(websocket.receive_bytes())
-                done_task = asyncio.create_task(done_event.wait())
-                completed, pending = await asyncio.wait(
-                    {receive_task, done_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-
-                if receive_task not in completed:
-                    break
-
-                data = receive_task.result()
+            # The server never closes on its own; it keeps receiving frames
+            # until the client disconnects.
+            while True:
+                data = await websocket.receive_bytes()
                 decoded = self._decode_frame_message(data)
                 if decoded is None:
+                    logger.warning(
+                        "Realtime undecodable message | client={} bytes={} head={!r}",
+                        client_label,
+                        len(data),
+                        data[:8],
+                    )
                     continue
 
                 frame_id, frame = decoded
+                # Diagnostic: payload size + decoded resolution. Compare a local
+                # run vs the Android client here — a sideways (height>width) or
+                # tiny frame explains low recognition confidence.
+                height, width = frame.shape[:2]
+                logger.info(
+                    "Realtime recv frame | client={} frame_id={} bytes={} decoded={}x{}",
+                    client_label,
+                    frame_id,
+                    len(data),
+                    width,
+                    height,
+                )
                 async with frame_lock:
                     frame_state["frame"] = frame
                     frame_state["frame_id"] = frame_id
@@ -91,8 +107,6 @@ class RealtimePlateService:
             processor_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await processor_task
-            with contextlib.suppress(Exception):
-                await websocket.close()
             logger.info("Realtime websocket session ended | client={}", client_label)
 
     def shutdown(self) -> None:
@@ -104,7 +118,6 @@ class RealtimePlateService:
         frame_state: dict[str, Any],
         frame_lock: asyncio.Lock,
         send_lock: asyncio.Lock,
-        done_event: asyncio.Event,
         client_label: str,
     ) -> None:
         loop = asyncio.get_running_loop()
@@ -114,6 +127,9 @@ class RealtimePlateService:
         streak_code: str | None = None
         streak_count = 0
         streak_top: PlateResult | None = None
+        # Guard so one stable streak emits a single result; a new/changed plate
+        # re-arms it. Prevents re-firing every frame now that we stay connected.
+        result_emitted = False
 
         while True:
             await asyncio.sleep(0.01)
@@ -141,6 +157,7 @@ class RealtimePlateService:
                 continue
 
             self._log_frame(frame_id, plates)
+            await self._emit_frame_feedback(websocket, send_lock, frame_id, plates)
 
             # An empty frame is ignored: it does not advance or reset the streak.
             if not plates:
@@ -165,6 +182,7 @@ class RealtimePlateService:
             else:
                 streak_code = top.code
                 streak_count = 1
+                result_emitted = False  # new plate re-arms result emission
             streak_top = top
 
             logger.info(
@@ -175,7 +193,11 @@ class RealtimePlateService:
                 match_frames,
             )
 
-            if streak_count >= match_frames and streak_top is not None:
+            if (
+                streak_count >= match_frames
+                and streak_top is not None
+                and not result_emitted
+            ):
                 logger.info(
                     "Realtime result confirmed | client={} code={} type={} matched_frames={}",
                     client_label,
@@ -201,8 +223,44 @@ class RealtimePlateService:
                         },
                     },
                 )
-                done_event.set()
-                return
+                # Stay connected; the client decides when to disconnect.
+                result_emitted = True
+
+    async def _emit_frame_feedback(
+        self,
+        websocket: WebSocket,
+        send_lock: asyncio.Lock,
+        frame_id: int | None,
+        plates: list[PlateResult],
+    ) -> None:
+        if not self.settings.emit_frame_feedback:
+            return
+
+        await self._send_json(
+            websocket,
+            send_lock,
+            {
+                "type": "frame",
+                "frame_id": frame_id,
+                "plate_detected": bool(plates),
+                "plates": [
+                    {
+                        "code": plate.code,
+                        "confidence": plate.confidence,
+                        "plate_type": plate.plate_type,
+                        "plate_type_name": plate.plate_type_name,
+                        "area": plate.area,
+                        "box": {
+                            "x1": plate.box[0],
+                            "y1": plate.box[1],
+                            "x2": plate.box[2],
+                            "y2": plate.box[3],
+                        },
+                    }
+                    for plate in plates
+                ],
+            },
+        )
 
     @staticmethod
     def _log_frame(frame_id: int | None, plates: list[PlateResult]) -> None:
@@ -229,6 +287,7 @@ class RealtimePlateService:
         payload: dict[str, Any],
     ) -> None:
         text = json.dumps(payload, ensure_ascii=False)
+        logger.info("Realtime send | type={} payload={}", payload.get("type"), text)
         async with send_lock:
             await websocket.send_text(text)
 

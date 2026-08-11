@@ -46,15 +46,39 @@ async def receive_loop(websocket, stop_event: asyncio.Event) -> None:
             print(f"[server] {message}")
             continue
 
-        if payload.get("type") == "result":
+        msg_type = payload.get("type")
+        if msg_type == "connected":
+            print(
+                "[connected] "
+                f"match_frames={payload.get('match_frames')} "
+                f"min_confidence={payload.get('min_confidence')}"
+            )
+            continue
+
+        if msg_type == "frame":
+            plates = payload.get("plates", [])
+            if plates:
+                top = plates[0]
+                print(
+                    f"[frame] frame_id={payload.get('frame_id')} "
+                    f"plates={len(plates)} "
+                    f"top=[{top.get('plate_type_name')}]{top.get('code')} "
+                    f"conf={top.get('confidence'):.3f}"
+                )
+            else:
+                print(f"[frame] frame_id={payload.get('frame_id')} no plate")
+            continue
+
+        if msg_type == "result":
             print(
                 "[result] "
                 f"[{payload.get('plate_type_name')}]{payload.get('code')} "
                 f"confidence={payload.get('confidence'):.3f} "
                 f"matched_frames={payload.get('matched_frames')}"
             )
-            stop_event.set()
-            return
+            # Keep the connection open; the client keeps streaming until it is
+            # stopped (Ctrl+C) or the video source ends.
+            continue
         print(f"[server] {payload}")
 
 
@@ -185,6 +209,5 @@ async def main() -> None:
 if __name__ == "__main__":
     asyncio.run(main())
 
-# python scripts/websocket_stream_client.py --camera 0 --fps 12 --show
-# python scripts/websocket_stream_client.py --video asserts/plate.mp4 --host 118.196.126.166
+
 # python scripts/websocket_stream_client.py --camera 0 --fps 15 --show --host 118.196.126.166
